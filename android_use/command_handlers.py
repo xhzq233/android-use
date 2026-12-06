@@ -29,6 +29,15 @@ from .android_device import (
 from .android_ui_tree import iter_nodes
 from .capture_command import parse_trigger, run_capture
 from .geometry_types import format_rect
+from .gestures import (
+    GesturePlan,
+    parse_point,
+    plan_drag,
+    plan_pan,
+    plan_pinch,
+    plan_rotate,
+    resolve_point,
+)
 from .logcat_commands import (
     active_status,
     format_status,
@@ -39,6 +48,7 @@ from .logcat_commands import (
     stop_logcat,
 )
 from .logcat_supervisor import collector_status
+from .persistent_ui import PersistentUiError, ServerCommandError, execute_gesture
 from .runtime_paths import runtime_directory
 from .ui_semantics import (
     UISnapshot,
@@ -480,6 +490,7 @@ def collect_failure_evidence(
         metrics_payload = {
             "physical": [metrics.physical_width, metrics.physical_height],
             "input": [metrics.input_width, metrics.input_height],
+            "logical": [metrics.logical_width, metrics.logical_height],
             "rotation": metrics.rotation,
         }
     except Exception as exc:
@@ -869,6 +880,367 @@ def command_tap(args: argparse.Namespace) -> int:
         )
         if mark_path:
             print(f"markedScreenshot={mark_path}")
+        if changed is not None:
+            print(f"changed={str(changed).lower()}")
+        if args.dump and after_page is not None:
+            print(clean_tree_text(after_page.root, after_page.package), end="")
+    return 0
+
+
+def _format_gesture_text(
+    plan: GesturePlan,
+    *,
+    elapsed_ms: float,
+    server_elapsed_ms: int | None,
+) -> str:
+    parts = [f"gesture={plan.kind}"]
+    if plan.kind == "pinch":
+        cx, cy = plan.details["center"]
+        parts.append(f"scale={plan.details['scale']:g}")
+        parts.append(f"center=({cx:g},{cy:g})")
+        parts.append(
+            f"spread={plan.details['startSpread']:g}->{plan.details['endSpread']:g}"
+        )
+    elif plan.kind == "pan":
+        x1, y1 = plan.details["from"]
+        x2, y2 = plan.details["to"]
+        parts.append(f"from=({x1:g},{y1:g})")
+        parts.append(f"to=({x2:g},{y2:g})")
+        parts.append(f"spread={plan.details['spread']:g}")
+    elif plan.kind == "rotate":
+        cx, cy = plan.details["center"]
+        parts.append(f"angle={plan.details['angle']:g}deg")
+        parts.append(f"center=({cx:g},{cy:g})")
+        parts.append(f"radius={plan.details['radius']:g}")
+    elif plan.kind == "drag":
+        x1, y1 = plan.details["from"]
+        x2, y2 = plan.details["to"]
+        parts.append(f"from=({x1:g},{y1:g})")
+        parts.append(f"to=({x2:g},{y2:g})")
+    parts.append(f"durationMs={plan.duration_ms}")
+    if plan.start_hold_ms:
+        parts.append(f"startHoldMs={plan.start_hold_ms}")
+    parts.append(f"holdMs={plan.end_hold_ms}")
+    parts.append(f"steps={plan.steps}")
+    parts.append(f"elapsedMs={elapsed_ms:.1f}")
+    if server_elapsed_ms is not None:
+        parts.append(f"serverElapsedMs={server_elapsed_ms}")
+    return " ".join(parts)
+
+
+def command_gesture(args: argparse.Namespace) -> int:
+    serial = _serial(args)
+    action = args.gesture_action
+    target, field, explicit_targets = _resolve_target_and_field(args)
+    if explicit_targets > 1:
+        print(
+            "gesture accepts at most one selector (--text, --id, or --desc)",
+            file=sys.stderr,
+        )
+        return 2
+    if args.normalized and args.from_screenshot:
+        print(
+            "--normalized and --from-screenshot cannot be used together",
+            file=sys.stderr,
+        )
+        return 2
+
+    raw_center: tuple[float, float] | None = None
+    raw_from: tuple[float, float] | None = None
+    raw_to: tuple[float, float] | None = None
+    screenshot_size: tuple[int, int] | None = None
+    try:
+        if action in ("pinch", "rotate"):
+            if args.center and explicit_targets > 0:
+                raise ValueError("--center cannot be combined with --text/--id/--desc")
+            if (args.normalized or args.from_screenshot) and not args.center:
+                raise ValueError("--normalized and --from-screenshot require --center")
+            if args.center:
+                raw_center = parse_point(args.center, label="--center")
+        elif action == "pan":
+            raw_from = parse_point(args.from_point, label="--from")
+            raw_to = parse_point(args.to_point, label="--to")
+        elif action == "drag":
+            if args.from_point and explicit_targets > 0:
+                raise ValueError("--from cannot be combined with --text/--id/--desc")
+            if not args.from_point and explicit_targets == 0:
+                raise ValueError("drag requires --from X,Y (or --text/--id/--desc)")
+            if args.from_point:
+                raw_from = parse_point(args.from_point, label="--from")
+            raw_to = parse_point(args.to_point, label="--to")
+        else:
+            raise ValueError(f"unsupported gesture action: {action}")
+
+        if args.from_screenshot:
+            screenshot_size = image_dimensions(args.from_screenshot)
+    except (ValueError, OSError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+    try:
+        metrics = display_metrics(serial)
+    except (AdbCommandError, RuntimeError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    logical_size = metrics.logical_size
+
+    before_page: UISnapshot | None = None
+    selector_point: tuple[float, float] | None = None
+    source: dict[str, Any]
+    if target:
+        try:
+            before_page = snapshot(serial, include_activity=args.verify_change)
+            matches = find_target_nodes(
+                before_page.root,
+                target,
+                package_name=before_page.package,
+                contains=args.contains,
+                field=field,
+            )
+            node = select_target(matches, target, match_index=args.match_index)
+            cx, cy = node_rect(node).center
+            selector_point = (float(cx), float(cy))
+            source = {
+                "type": "target",
+                "query": target,
+                "selected": node_payload(node),
+            }
+        except Exception as exc:
+            print(str(exc), file=sys.stderr)
+            if not args.no_evidence:
+                evidence = collect_failure_evidence(
+                    serial=serial,
+                    operation=f"gesture-{action}",
+                    reason=str(exc),
+                    target=target,
+                    contains=args.contains,
+                    last_page=before_page,
+                )
+                print(f"evidence={evidence}", file=sys.stderr)
+            return 1
+    elif args.normalized:
+        source = {"type": "normalized"}
+    elif args.from_screenshot:
+        assert screenshot_size is not None
+        source = {
+            "type": "screenshot",
+            "image": str(Path(args.from_screenshot).expanduser().resolve()),
+            "screenshotSize": list(screenshot_size),
+        }
+    elif action in ("pinch", "rotate") and raw_center is None:
+        source = {"type": "default-center"}
+    else:
+        source = {"type": "logical"}
+
+    try:
+        if action == "pinch":
+            center_pt: tuple[float, float] | None
+            if selector_point is not None:
+                center_pt = selector_point
+            elif raw_center is not None:
+                center_pt = resolve_point(
+                    raw_center,
+                    logical_size,
+                    normalized=args.normalized,
+                    screenshot_size=screenshot_size,
+                    label="--center",
+                )
+            else:
+                center_pt = None
+            plan = plan_pinch(
+                logical_size,
+                center=center_pt,
+                scale=args.scale,
+                spread=args.spread,
+                angle=args.angle,
+                duration_s=args.duration,
+                start_hold_s=args.start_hold,
+                hold_s=args.hold,
+                steps=args.steps,
+            )
+        elif action == "pan":
+            assert raw_from is not None and raw_to is not None
+            start_pt = resolve_point(
+                raw_from,
+                logical_size,
+                normalized=args.normalized,
+                screenshot_size=screenshot_size,
+                label="--from",
+            )
+            end_pt = resolve_point(
+                raw_to,
+                logical_size,
+                normalized=args.normalized,
+                screenshot_size=screenshot_size,
+                label="--to",
+            )
+            plan = plan_pan(
+                logical_size,
+                start=start_pt,
+                end=end_pt,
+                spread=args.spread,
+                duration_s=args.duration,
+                start_hold_s=args.start_hold,
+                hold_s=args.hold,
+                steps=args.steps,
+            )
+        elif action == "rotate":
+            if selector_point is not None:
+                center_pt = selector_point
+            elif raw_center is not None:
+                center_pt = resolve_point(
+                    raw_center,
+                    logical_size,
+                    normalized=args.normalized,
+                    screenshot_size=screenshot_size,
+                    label="--center",
+                )
+            else:
+                center_pt = None
+            plan = plan_rotate(
+                logical_size,
+                center=center_pt,
+                angle=args.angle,
+                radius=args.radius,
+                start_angle=args.start_angle,
+                duration_s=args.duration,
+                start_hold_s=args.start_hold,
+                hold_s=args.hold,
+                steps=args.steps,
+            )
+        else:
+            assert raw_to is not None
+            if selector_point is not None:
+                start_pt = selector_point
+            else:
+                assert raw_from is not None
+                start_pt = resolve_point(
+                    raw_from,
+                    logical_size,
+                    normalized=args.normalized,
+                    screenshot_size=screenshot_size,
+                    label="--from",
+                )
+            end_pt = resolve_point(
+                raw_to,
+                logical_size,
+                normalized=args.normalized,
+                screenshot_size=screenshot_size,
+                label="--to",
+            )
+            plan = plan_drag(
+                logical_size,
+                start=start_pt,
+                end=end_pt,
+                duration_s=args.duration,
+                start_hold_s=args.start_hold,
+                hold_s=args.hold,
+                steps=args.steps,
+            )
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
+
+    if args.verify_change and before_page is None:
+        try:
+            before_page = snapshot(serial, include_activity=True)
+        except Exception as exc:
+            print(f"cannot capture pre-gesture UI: {exc}", file=sys.stderr)
+            return 1
+
+    started = time.perf_counter()
+    try:
+        response_fields = execute_gesture(
+            serial,
+            plan.wire_command,
+            duration_s=plan.total_duration_s,
+        )
+    except (ServerCommandError, PersistentUiError, AdbCommandError, RuntimeError) as exc:
+        print(f"gesture {action} failed: {exc}", file=sys.stderr)
+        if not args.no_evidence:
+            evidence = collect_failure_evidence(
+                serial=serial,
+                operation=f"gesture-{action}",
+                reason=str(exc),
+                target=target,
+                contains=getattr(args, "contains", False),
+                last_page=before_page,
+            )
+            print(f"evidence={evidence}", file=sys.stderr)
+        return 1
+    elapsed_ms = (time.perf_counter() - started) * 1000
+    server_elapsed_ms: int | None = None
+    if len(response_fields) >= 3:
+        try:
+            server_elapsed_ms = int(response_fields[2])
+        except ValueError:
+            server_elapsed_ms = None
+
+    changed = None
+    after_page = None
+    if args.verify_change or args.dump:
+        if args.verify_delay > 0:
+            time.sleep(args.verify_delay)
+        try:
+            after_page = snapshot(
+                serial,
+                include_activity=args.verify_change,
+            )
+        except Exception as exc:
+            print(f"cannot capture post-gesture UI: {exc}", file=sys.stderr)
+            return 1
+        if args.verify_change and before_page is not None:
+            changed = (
+                before_page.activity != after_page.activity
+                or fingerprint(before_page) != fingerprint(after_page)
+            )
+            if not changed:
+                reason = f"activity and UI tree did not change after gesture {action}"
+                print(reason, file=sys.stderr)
+                if not args.no_evidence:
+                    evidence = collect_failure_evidence(
+                        serial=serial,
+                        operation=f"gesture-{action}",
+                        reason=reason,
+                        target=target,
+                        contains=getattr(args, "contains", False),
+                        last_page=after_page,
+                    )
+                    print(f"evidence={evidence}", file=sys.stderr)
+                return 1
+
+    payload: dict[str, Any] = {
+        "schemaVersion": 1,
+        "ok": True,
+        "operation": f"gesture.{plan.kind}",
+        "gesture": plan.kind,
+        "device": _device_payload(args),
+        "logicalSize": list(plan.logical_size),
+        "physicalSize": [metrics.physical_width, metrics.physical_height],
+        "rotation": metrics.rotation,
+        "durationMs": plan.duration_ms,
+        "startHoldMs": plan.start_hold_ms,
+        "holdMs": plan.end_hold_ms,
+        "steps": plan.steps,
+        "pointers": plan.pointers,
+        "elapsedMs": round(elapsed_ms, 1),
+        "serverElapsedMs": server_elapsed_ms,
+        "source": source,
+        "changed": changed,
+        **plan.details,
+    }
+    if args.dump and after_page is not None:
+        payload["tree"] = clean_tree_text(after_page.root, after_page.package)
+    if _json_output(args):
+        _print_json(payload)
+    else:
+        print(
+            _format_gesture_text(
+                plan,
+                elapsed_ms=elapsed_ms,
+                server_elapsed_ms=server_elapsed_ms,
+            )
+        )
         if changed is not None:
             print(f"changed={str(changed).lower()}")
         if args.dump and after_page is not None:
@@ -1367,7 +1739,7 @@ REMOVED_COMMANDS = {
     "stop-app": "Use: android-use adb -- shell am force-stop PACKAGE",
     "press": "Use: android-use adb -- shell input keyevent KEYCODE",
     "type": "Use: android-use adb -- shell input text TEXT (ASCII/basic text only).",
-    "swipe": "Use: android-use adb -- shell input swipe X1 Y1 X2 Y2 DURATION_MS",
+    "swipe": "Use: android-use gesture drag --from X1,Y1 --to X2,Y2 (or android-use adb -- shell input swipe X1 Y1 X2 Y2 DURATION_MS)",
     "media": "Use: android-use adb -- push LOCAL /sdcard/Pictures/",
     "waitFor": "Use: android-use wait --text TEXT",
 }

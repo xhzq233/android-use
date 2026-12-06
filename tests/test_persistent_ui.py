@@ -462,6 +462,121 @@ class PersistentUiTest(unittest.TestCase):
             self.assertEqual(android_device.dump_xml("USB123"), VALID_XML)
         stop.assert_called_once_with("USB123")
 
+    def test_server_info_accepts_v2_and_v3_ping_formats(self) -> None:
+        with mock.patch.object(
+            persistent_ui,
+            "_exchange",
+            return_value=(["OK", "2", "101", VALID_BUILD], b""),
+        ):
+            v2 = persistent_ui._server_info("USB123", 1.0)
+        self.assertEqual(v2, persistent_ui.ServerInfo(2, 101, VALID_BUILD))
+
+        with mock.patch.object(
+            persistent_ui,
+            "_exchange",
+            return_value=(["OK", "3", "202", VALID_BUILD, "1080", "2400", "1"], b""),
+        ):
+            v3 = persistent_ui._server_info("USB123", 1.0)
+        self.assertEqual(
+            v3,
+            persistent_ui.ServerInfo(3, 202, VALID_BUILD, 1080, 2400, 1),
+        )
+
+    def test_v2_server_is_upgraded_to_v3_automatically(self) -> None:
+        stale_v2 = persistent_ui.ServerInfo(2, 11, VALID_BUILD)
+        upgraded_v3 = persistent_ui.ServerInfo(
+            persistent_ui.PROTOCOL_VERSION,
+            22,
+            VALID_BUILD,
+            1080,
+            2400,
+            0,
+        )
+        with (
+            mock.patch.object(persistent_ui, "expected_build_hash", return_value=VALID_BUILD),
+            mock.patch.object(persistent_ui, "_start_lock", return_value=contextlib.nullcontext()),
+            mock.patch.object(persistent_ui, "_server_info", side_effect=[stale_v2, upgraded_v3]),
+            mock.patch.object(persistent_ui, "_stop_server", return_value=True) as stop,
+            mock.patch.object(persistent_ui, "_ensure_remote_jar", return_value="/data/local/tmp/server.jar"),
+            mock.patch.object(persistent_ui, "_launch_server") as launch,
+        ):
+            self.assertEqual(persistent_ui.ensure_server("USB123"), upgraded_v3)
+        stop.assert_called_once()
+        launch.assert_called_once()
+
+    def test_execute_gesture_ensures_server_and_uses_unclamped_dynamic_timeout(self) -> None:
+        with (
+            mock.patch.object(persistent_ui, "ensure_server") as ensure,
+            mock.patch.object(
+                persistent_ui,
+                "_exchange",
+                return_value=(["OK", "3", "10012"], b""),
+            ) as exchange,
+        ):
+            fields = persistent_ui.execute_gesture(
+                "USB123",
+                "DRAG 100.00 200.00 500.00 200.00 10000 100 0 100",
+                duration_s=10.1,
+            )
+        self.assertEqual(fields, ["OK", "3", "10012"])
+        ensure.assert_called_once_with("USB123", timeout=5.0)
+        exchange.assert_called_once()
+        self.assertGreater(
+            exchange.call_args.kwargs["timeout"],
+            persistent_ui.PERSISTENT_TIMEOUT_CAP,
+        )
+        self.assertAlmostEqual(exchange.call_args.kwargs["timeout"], 14.1)
+
+    def test_execute_gesture_does_not_kill_or_replay_on_server_error_or_timeout(self) -> None:
+        with (
+            mock.patch.object(persistent_ui, "ensure_server") as ensure,
+            mock.patch.object(
+                persistent_ui,
+                "_exchange",
+                side_effect=persistent_ui.ServerCommandError("injectInputEvent returned false"),
+            ) as exchange,
+            mock.patch.object(persistent_ui, "_stop_server") as stop,
+        ):
+            with self.assertRaises(persistent_ui.ServerCommandError):
+                persistent_ui.execute_gesture("USB123", "DRAG 1 2 3 4 350 22 0 100", duration_s=0.45)
+        ensure.assert_called_once()
+        exchange.assert_called_once()
+        stop.assert_not_called()
+
+        with (
+            mock.patch.object(persistent_ui, "ensure_server") as ensure,
+            mock.patch.object(
+                persistent_ui,
+                "_exchange",
+                side_effect=persistent_ui.PersistentUiError("UiAutomation request failed: timed out"),
+            ) as exchange,
+            mock.patch.object(persistent_ui, "_stop_server") as stop,
+        ):
+            with self.assertRaises(persistent_ui.PersistentUiError):
+                persistent_ui.execute_gesture("USB123", "DRAG 1 2 3 4 350 22 0 100", duration_s=0.45)
+        ensure.assert_called_once()
+        exchange.assert_called_once()
+        stop.assert_not_called()
+
+    def test_exchange_raw_raises_server_command_error_on_live_err_header(self) -> None:
+        fake_stream = mock.MagicMock()
+        fake_stream.readline.return_value = b"ERR IOException: injectInputEvent returned false\n"
+        fake_stream.__enter__.return_value = fake_stream
+        fake_conn = mock.MagicMock()
+        fake_conn.__enter__.return_value = fake_conn
+        fake_conn.makefile.return_value = fake_stream
+        with (
+            mock.patch.object(persistent_ui, "_forward", return_value=55555),
+            mock.patch.object(persistent_ui, "_remove_forward") as remove_fwd,
+            mock.patch.object(persistent_ui.socket, "create_connection", return_value=fake_conn),
+        ):
+            with self.assertRaisesRegex(
+                persistent_ui.ServerCommandError,
+                "injectInputEvent returned false",
+            ):
+                persistent_ui._exchange_raw("USB123", "AUTH tok DRAG 1 2 3 4 100 10 0 0", timeout=3.0)
+        remove_fwd.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

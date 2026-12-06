@@ -16,6 +16,7 @@ from .command_handlers import (
     command_devices,
     command_doctor,
     command_dump,
+    command_gesture,
     command_logcat,
     command_proxy,
     command_removed,
@@ -23,6 +24,19 @@ from .command_handlers import (
     command_scroll_to,
     command_tap,
     command_wait,
+)
+from .gestures import (
+    DEFAULT_DRAG_DURATION_S,
+    DEFAULT_DRAG_HOLD_S,
+    DEFAULT_DRAG_START_HOLD_S,
+    DEFAULT_PAN_DURATION_S,
+    DEFAULT_PAN_HOLD_S,
+    DEFAULT_PINCH_ANGLE_DEG,
+    DEFAULT_PINCH_DURATION_S,
+    DEFAULT_PINCH_HOLD_S,
+    DEFAULT_ROTATE_DURATION_S,
+    DEFAULT_ROTATE_HOLD_S,
+    DEFAULT_ROTATE_START_ANGLE_DEG,
 )
 from .logcat_commands import action_marker
 from .proxy_device import MITMPROXY_CA_SDCARD_PATH
@@ -123,6 +137,118 @@ def build_parser() -> argparse.ArgumentParser:
     tap.add_argument("--dump", action="store_true")
     tap.add_argument("--no-evidence", action="store_true")
     tap.set_defaults(func=command_tap)
+
+    gesture = sub.add_parser(
+        "gesture",
+        help="run single- and two-finger touch gestures (pinch, pan, rotate, drag)",
+    )
+    gesture_sub = gesture.add_subparsers(dest="gesture_action", required=True)
+
+    def configure_gesture_common(
+        subparser: argparse.ArgumentParser,
+        *,
+        default_duration: float,
+        default_hold: float,
+        default_start_hold: float = 0.0,
+    ) -> None:
+        add_serial(subparser)
+        add_format(subparser)
+        subparser.add_argument(
+            "--normalized",
+            action="store_true",
+            help="interpret --center / --from / --to coordinates as normalized [0, 1]",
+        )
+        subparser.add_argument(
+            "--from-screenshot",
+            metavar="IMAGE",
+            help="map --center / --from / --to from screenshot pixel coordinates",
+        )
+        subparser.add_argument(
+            "--duration",
+            type=duration_arg,
+            default=default_duration,
+            help=f"movement duration (default: {round(default_duration * 1000)}ms)",
+        )
+        subparser.add_argument(
+            "--start-hold",
+            type=duration_arg,
+            default=default_start_hold,
+            help=f"hold duration before movement (default: {round(default_start_hold * 1000)}ms)",
+        )
+        subparser.add_argument(
+            "--hold",
+            type=duration_arg,
+            default=default_hold,
+            help=f"settle hold before lift-off (default: {round(default_hold * 1000)}ms; 0ms allows fling)",
+        )
+        subparser.add_argument("--steps", type=int, help="number of interpolated move frames")
+        subparser.add_argument("--verify-change", action="store_true")
+        subparser.add_argument("--verify-delay", type=duration_arg, default=0.5)
+        subparser.add_argument("--dump", action="store_true")
+        subparser.add_argument("--no-evidence", action="store_true")
+        subparser.set_defaults(func=command_gesture)
+
+    def add_gesture_selector(subparser: argparse.ArgumentParser) -> None:
+        subparser.add_argument("--text", help="anchor center by node text/desc/id")
+        subparser.add_argument("--id", dest="target_id", help="anchor center by resource-id or short id")
+        subparser.add_argument("--desc", dest="target_desc", help="anchor center by content-desc")
+        subparser.add_argument("--contains", action="store_true")
+        subparser.add_argument("--match-index", type=int, default=0)
+
+    pinch = gesture_sub.add_parser("pinch", help="two-finger pinch/zoom around a center point")
+    configure_gesture_common(
+        pinch,
+        default_duration=DEFAULT_PINCH_DURATION_S,
+        default_hold=DEFAULT_PINCH_HOLD_S,
+    )
+    add_gesture_selector(pinch)
+    pinch.add_argument("--center", metavar="X,Y", help="pinch center (default: screen center)")
+    pinch.add_argument("--scale", type=float, required=True, help="target spread multiplier (>0, !=1)")
+    pinch.add_argument("--spread", type=float, help="starting finger spacing in logical px")
+    pinch.add_argument(
+        "--angle",
+        type=float,
+        default=DEFAULT_PINCH_ANGLE_DEG,
+        help="finger axis angle in degrees (default: 45)",
+    )
+
+    pan = gesture_sub.add_parser("pan", help="two-finger parallel pan from --from to --to")
+    configure_gesture_common(
+        pan,
+        default_duration=DEFAULT_PAN_DURATION_S,
+        default_hold=DEFAULT_PAN_HOLD_S,
+    )
+    pan.add_argument("--from", dest="from_point", metavar="X1,Y1", required=True)
+    pan.add_argument("--to", dest="to_point", metavar="X2,Y2", required=True)
+    pan.add_argument("--spread", type=float, help="finger spacing in logical px orthogonal to motion")
+
+    rotate = gesture_sub.add_parser("rotate", help="two-finger circular rotation around a center point")
+    configure_gesture_common(
+        rotate,
+        default_duration=DEFAULT_ROTATE_DURATION_S,
+        default_hold=DEFAULT_ROTATE_HOLD_S,
+    )
+    add_gesture_selector(rotate)
+    rotate.add_argument("--center", metavar="X,Y", help="rotation center (default: screen center)")
+    rotate.add_argument("--angle", type=float, required=True, help="signed rotation degrees (+CW, -CCW)")
+    rotate.add_argument("--radius", type=float, help="finger circle radius in logical px")
+    rotate.add_argument(
+        "--start-angle",
+        type=float,
+        default=DEFAULT_ROTATE_START_ANGLE_DEG,
+        help="starting finger axis angle in degrees (default: 0)",
+    )
+
+    drag = gesture_sub.add_parser("drag", help="precise single-finger drag with optional holds")
+    configure_gesture_common(
+        drag,
+        default_duration=DEFAULT_DRAG_DURATION_S,
+        default_hold=DEFAULT_DRAG_HOLD_S,
+        default_start_hold=DEFAULT_DRAG_START_HOLD_S,
+    )
+    add_gesture_selector(drag)
+    drag.add_argument("--from", dest="from_point", metavar="X1,Y1", help="start coordinate (or use --text/--id/--desc)")
+    drag.add_argument("--to", dest="to_point", metavar="X2,Y2", required=True)
 
     wait_parser = sub.add_parser(
         "wait",

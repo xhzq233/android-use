@@ -20,6 +20,7 @@ need Python and ADB, without a host architecture restriction.
 - Use `dump` (`--filter <kw>` to narrow), then an observed coordinate tap (`@cx,cy` is printed on every node alongside `#id`). If a target is
   already known, `tap --text`, `tap --id`, or `tap --desc` avoids an extra preliminary dump; scroll-and-tap
   uses `tap --text ... --scroll-if-needed`. Old bounds expire after UI changes.
+- Use `gesture pinch | pan | rotate | drag` for two-finger canvas transforms and precise single-finger drags (with optional `--start-hold` / `--hold` settle control) over the bundled UiAutomation session.
 - Verify actions with the resulting tree or screenshot. Use `wait` for an
   expected text, Activity or visual state instead of repeated manual dumps.
 - Stock ADB `input text` is ASCII-oriented. Unicode needs an explicitly available
@@ -34,7 +35,7 @@ need Python and ADB, without a host architecture restriction.
 Read only the reference needed for the task:
 
 - [ADB](references/adb.md): devices, App lifecycle, input and file transfer.
-- [UI](references/ui.md): dump, tap, wait, scrolling, screenshots, capture and failure evidence.
+- [UI](references/ui.md): dump, tap, gestures, wait, scrolling, screenshots, capture and failure evidence.
 - [DeepLink](references/deeplink.md): URI dispatch and result assertions.
 - [Logcat](references/logcat.md): persistent capture, health and evidence limits.
 - [Proxy](references/proxy.md): HTTP/HTTPS capture, certificates and mocks.
