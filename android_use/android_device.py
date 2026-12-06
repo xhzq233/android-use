@@ -37,6 +37,22 @@ class DisplayMetrics:
     input_height: int
     rotation: int | None
 
+    @property
+    def logical_width(self) -> int:
+        if self.rotation in (1, 3):
+            return self.input_height
+        return self.input_width
+
+    @property
+    def logical_height(self) -> int:
+        if self.rotation in (1, 3):
+            return self.input_width
+        return self.input_height
+
+    @property
+    def logical_size(self) -> tuple[int, int]:
+        return self.logical_width, self.logical_height
+
 
 class AdbCommandError(RuntimeError):
     def __init__(
@@ -253,7 +269,20 @@ _ROTATION_PATTERNS = (
     re.compile(r"\bmCurrentRotation=(\d+)"),
     re.compile(r"\brotation=(\d+)"),
     re.compile(r"\bmRotation=(?:ROTATION_)?(\d+)"),
+    re.compile(r"Viewport INTERNAL:[^\n]*\borientation=([0-3])\b"),
 )
+_DEGREE_ROTATION_RE = re.compile(r"\bInputDeviceOrientation:\s*Rotation(0|90|180|270)\b")
+
+
+def _parse_rotation(dumpsys_input: str) -> int | None:
+    for pattern in _ROTATION_PATTERNS:
+        match = pattern.search(dumpsys_input)
+        if match:
+            return int(match.group(1))
+    degree_match = _DEGREE_ROTATION_RE.search(dumpsys_input)
+    if degree_match:
+        return int(degree_match.group(1)) // 90
+    return None
 
 
 def display_metrics(serial: str, timeout: float = 5.0) -> DisplayMetrics:
@@ -267,18 +296,13 @@ def display_metrics(serial: str, timeout: float = 5.0) -> DisplayMetrics:
         raise RuntimeError(f"cannot parse display size from: {size_result.stdout.strip()!r}")
     input_size = sizes.get("override", physical)
 
-    rotation: int | None = None
     rotation_result = run_adb_shell(
         serial,
         ["dumpsys", "input"],
         timeout=timeout,
         check=False,
     )
-    for pattern in _ROTATION_PATTERNS:
-        match = pattern.search(rotation_result.stdout)
-        if match:
-            rotation = int(match.group(1))
-            break
+    rotation = _parse_rotation(rotation_result.stdout)
     return DisplayMetrics(
         physical_width=physical[0],
         physical_height=physical[1],

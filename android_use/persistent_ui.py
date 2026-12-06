@@ -18,7 +18,7 @@ from .android_device import AdbCommandError, run_adb, run_adb_shell
 
 
 DEVICE_PORT = 27183
-PROTOCOL_VERSION = 2
+PROTOCOL_VERSION = 3
 SERVER_CLASS = "io.github.xhzq233.androiduse.UiAutomationServerTest#testServe"
 REMOTE_TEST_BASE = "/system/framework/android.test.base.jar"
 REMOTE_LOG = "/data/local/tmp/android-use-ui-server.log"
@@ -32,6 +32,10 @@ class PersistentUiError(RuntimeError):
     pass
 
 
+class ServerCommandError(PersistentUiError):
+    """The live server rejected or failed to execute a command."""
+
+
 class HierarchyUnavailableError(PersistentUiError):
     """The server answered, but Android has no active accessibility root yet."""
 
@@ -41,6 +45,9 @@ class ServerInfo:
     protocol: int
     pid: int
     build_hash: str
+    display_width: int | None = None
+    display_height: int | None = None
+    display_rotation: int | None = None
 
 
 @dataclass(frozen=True)
@@ -198,6 +205,8 @@ def _exchange_raw(
                     message = header.removeprefix("ERR ").strip() or "UiAutomation server returned an empty error"
                     if "UI hierarchy root is unavailable" in message:
                         raise HierarchyUnavailableError(message)
+                    if header.startswith("ERR "):
+                        raise ServerCommandError(message)
                     raise PersistentUiError(message)
                 if expects_payload:
                     if len(fields) < 2:
@@ -237,13 +246,30 @@ def _exchange(
 
 def _server_info(serial: str, timeout: float) -> ServerInfo:
     fields, _ = _exchange(serial, "PING", timeout=timeout)
-    if len(fields) != 4:
+    if len(fields) not in (4, 7):
         raise PersistentUiError(f"unsupported PING response: {' '.join(fields)!r}")
     try:
+        protocol = int(fields[1])
+        pid = int(fields[2])
+        build_hash = fields[3]
+        if len(fields) == 7:
+            display_width = int(fields[4])
+            display_height = int(fields[5])
+            display_rotation = int(fields[6])
+            if display_width <= 0 or display_height <= 0:
+                raise ValueError("display dimensions must be positive")
+            return ServerInfo(
+                protocol=protocol,
+                pid=pid,
+                build_hash=build_hash,
+                display_width=display_width,
+                display_height=display_height,
+                display_rotation=display_rotation,
+            )
         return ServerInfo(
-            protocol=int(fields[1]),
-            pid=int(fields[2]),
-            build_hash=fields[3],
+            protocol=protocol,
+            pid=pid,
+            build_hash=build_hash,
         )
     except ValueError as exc:
         raise PersistentUiError(f"invalid PING response: {' '.join(fields)!r}") from exc
@@ -627,6 +653,25 @@ def ensure_server(serial: str, timeout: float = 5.0) -> ServerInfo:
     deadline = time.monotonic() + max(0.5, min(timeout, 5.0))
     with _start_lock(serial):
         return _ensure_server_locked(serial, deadline)
+
+
+def execute_gesture(
+    serial: str,
+    command: str,
+    *,
+    duration_s: float,
+    timeout: float | None = None,
+) -> list[str]:
+    if duration_s < 0:
+        raise ValueError("duration_s must be non-negative")
+    ensure_server(serial, timeout=5.0)
+    request_timeout = (
+        max(3.0, duration_s + 4.0)
+        if timeout is None
+        else max(0.5, timeout)
+    )
+    fields, _ = _exchange(serial, command, timeout=request_timeout)
+    return fields
 
 
 def _dump_once(serial: str, compressed: bool, timeout: float) -> str:

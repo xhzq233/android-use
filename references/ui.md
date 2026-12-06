@@ -42,6 +42,25 @@ android-use tap --text "导入照片" --verify-change
 - `--text` 匹配 text、content-desc、resource-id 和 class；`--id` 精确或子串（配合 `--contains`）匹配 `resource-id` / 短 id；`--desc` 匹配 `content-desc`；重名用 `--match-index`。
 - `--verify-change` 只在明确预期 Activity 或树变化时使用。
 
+## Gesture（多指手势与精准单指拖拽）
+
+```bash
+android-use gesture pinch --scale 2.0 --duration 400ms
+android-use gesture pinch --center 540,1200 --scale 0.4 --spread 500 --angle 45
+android-use gesture pan --from 300,1200 --to 780,1200 --duration 350ms
+android-use gesture rotate --angle 45 --radius 180 --duration 400ms
+android-use gesture drag --from 540,1600 --to 540,800 --start-hold 500ms --hold 100ms
+android-use gesture pinch --normalized --center 0.5,0.5 --scale 1.8 --format json
+android-use gesture drag --from-screenshot /tmp/current.png --from 540,1500 --to 540,900
+```
+
+- 通过内置持久 `UiAutomation` 会话（协议 v3）直接调用 `UiAutomation.injectInputEvent` 注入逻辑屏幕坐标下的 1–2 指 `MotionEvent`，不安装 APK，自动适配横竖屏逻辑尺寸。
+- 复用同一独占 `UiAutomation` 会话，不要与其他 `uiautomator` / instrumentation 工具并发执行；若设备侧安全策略拒绝注入（如未开启安全调试权限），会直接返回错误且不自动重放手势。
+- 坐标支持逻辑像素、`--normalized`（`[0,1]`）和 `--from-screenshot IMAGE`；`pinch` / `rotate` 支持 `--center`、`--text`/`--id`/`--desc`（按节点中心定位）或默认屏幕中心；`drag` 也支持用 `--text`/`--id`/`--desc` 指定起点。
+- `--spread` 与 `--radius` 单位为逻辑像素；`pinch` 强制起止间距 `>= 60px`；`rotate` 按圆弧分步插值并校验完整扫过圆弧不越界。
+- `--hold` 在抬手前静默驻留以抑制惯性（`pinch`/`pan`/`rotate` 默认 `50ms`，`drag` 默认 `100ms`，传 `0ms` 允许惯性）；`--start-hold` 用于按住再拖（如 `500ms` 长按拖拽）。
+- 手势结束后如有缩放/回弹动画，截屏验证前留 `300–500ms` 稳定窗口；需要校验 UI 树变化或立即查看树时可加 `--verify-change` / `--dump`。
+
 ## Wait
 
 ```bash

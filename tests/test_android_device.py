@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from android_use.android_device import (
     AdbCommandError,
+    _parse_rotation,
     list_adb_devices,
     resolve_serial,
     run_adb,
@@ -81,6 +82,18 @@ class AndroidDeviceTest(unittest.TestCase):
                     run_adb(["fail"], check=True)
         self.assertEqual(context.exception.returncode, 17)
         self.assertIn("device offline", str(context.exception))
+
+    def test_parse_rotation_handles_legacy_and_android15_viewport_formats(self) -> None:
+        self.assertEqual(_parse_rotation("mCurrentRotation=1"), 1)
+        self.assertEqual(_parse_rotation("mRotation=ROTATION_3"), 3)
+        self.assertEqual(
+            _parse_rotation(
+                "Viewport INTERNAL: displayId=0, port=131, orientation=1, logicalFrame=[0, 0, 2800, 1260]"
+            ),
+            1,
+        )
+        self.assertEqual(_parse_rotation("InputDeviceOrientation: Rotation270"), 3)
+        self.assertIsNone(_parse_rotation("no rotation info"))
 
 
 if __name__ == "__main__":

@@ -28,8 +28,9 @@ The build needs a JDK, `zip`, Android SDK platform `android-35`, and build-tools
 `ANDROID_HOME` or `ANDROID_SDK_ROOT` may select the SDK; the platform and build-tools versions
 can be overridden with `ANDROID_USE_ANDROID_PLATFORM` and `ANDROID_USE_BUILD_TOOLS`.
 
-After rebuilding, validate a cold dump, warm dump, forced helper recovery, and stock fallback
-on a USB device before committing the Java source and JAR together.
+After rebuilding, validate a cold dump, warm dump, forced helper recovery, stock fallback,
+and `gesture pinch | pan | rotate | drag` (plus immediate `dump` / `tap` to confirm no
+stuck pointers) on a real device before committing the Java source and JAR together.
 
 ## Distribution
 

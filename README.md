@@ -1,8 +1,9 @@
 # android-use
 
 `android-use` is a source-distributed CLI for inspecting and automating Android devices over
-ADB. It supports USB, emulator and network devices, UI hierarchy inspection, semantic taps and waits,
-screenshots, short visual captures, Deep Links, logcat, and optional proxy capture.
+ADB. It supports USB, emulator and network devices, UI hierarchy inspection, semantic taps,
+single- and two-finger touch gestures, waits, screenshots, short visual captures, Deep Links,
+logcat, and optional proxy capture.
 
 ## Install
 
@@ -71,6 +72,8 @@ android-use devices
 android-use doctor --check-ui
 android-use dump
 android-use tap --text Settings
+android-use gesture pinch --scale 2.0
+android-use gesture drag --from 540,1600 --to 540,900 --hold 100ms
 android-use screenshot /tmp/android-use.png
 ```
 
