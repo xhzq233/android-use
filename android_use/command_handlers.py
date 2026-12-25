@@ -65,11 +65,13 @@ from .ui_semantics import (
     swipe_points,
 )
 from .visual_capture import (
+    DEFAULT_JPEG_QUALITY,
     RawScreenshot,
     image_dimensions,
     marked_screenshot,
     normalized_to_input,
     parse_raw_screenshot,
+    png_bytes_to_jpeg,
     png_dimensions,
     screenshot_to_input,
     write_png,
@@ -359,7 +361,13 @@ def _save_screenshot(
     serial: str,
     output: Path,
     timeout: float = 10.0,
+    *,
+    png: bool = False,
+    quality: int = DEFAULT_JPEG_QUALITY,
+    default_output: bool = False,
 ) -> dict[str, Any]:
+    if not 1 <= quality <= 100:
+        raise ValueError(f"JPEG quality must be within [1, 100]: {quality}")
     started = time.perf_counter()
     result = run_adb_bytes(
         ["exec-out", "screencap", "-p"],
@@ -377,13 +385,33 @@ def _save_screenshot(
         )
     width, height = png_dimensions(result.stdout)
     write_started = time.perf_counter()
-    output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_bytes(result.stdout)
+    suffix = output.suffix.lower()
+    want_png = png or suffix == ".png"
+    target = output
+    payload = result.stdout
+    fmt = "png"
+
+    if not want_png:
+        jpeg_bytes = png_bytes_to_jpeg(result.stdout, quality=quality)
+        if jpeg_bytes is not None:
+            payload = jpeg_bytes
+            fmt = "jpeg"
+        elif default_output:
+            target = output.with_suffix(".png")
+        elif suffix in (".jpg", ".jpeg"):
+            raise ValueError(
+                "JPEG encoding requires Pillow, sips, or ImageMagick; pass --png or a .png output path"
+            )
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(payload)
     write_ms = (time.perf_counter() - write_started) * 1000
     return {
-        "path": str(output.resolve()),
+        "path": str(target.resolve()),
         "width": width,
         "height": height,
+        "format": fmt,
+        "bytes": len(payload),
         "captureMs": round(capture_ms, 1),
         "writeMs": round(write_ms, 1),
     }
@@ -392,13 +420,24 @@ def _save_screenshot(
 def command_screenshot(args: argparse.Namespace) -> int:
     serial = _serial(args)
     out_arg = getattr(args, "out_flag", None) or args.out
+    want_png = bool(getattr(args, "png", False))
+    quality = int(getattr(args, "quality", DEFAULT_JPEG_QUALITY))
+    default_output = not bool(out_arg)
     if out_arg:
         output = Path(out_arg).expanduser().resolve()
         output.parent.mkdir(parents=True, exist_ok=True)
     else:
-        output = _artifact_directory("screenshot") / "screenshot.png"
+        ext = "png" if want_png else "jpg"
+        output = _artifact_directory("screenshot") / f"screenshot.{ext}"
     try:
-        artifact = _save_screenshot(serial, output, timeout=args.timeout)
+        artifact = _save_screenshot(
+            serial,
+            output,
+            timeout=args.timeout,
+            png=want_png,
+            quality=quality,
+            default_output=default_output,
+        )
     except (AdbCommandError, ValueError, OSError) as exc:
         print(f"screenshot failed: {exc}", file=sys.stderr)
         return 1
@@ -467,7 +506,12 @@ def collect_failure_evidence(
         return snapshot(serial, timeout=max(1.0, budget))
 
     def collect_image() -> dict[str, Any]:
-        return _save_screenshot(serial, output / "screenshot.png", timeout=max(1.0, budget))
+        return _save_screenshot(
+            serial,
+            output / "screenshot.jpg",
+            timeout=max(1.0, budget),
+            default_output=True,
+        )
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         page_future = executor.submit(collect_page) if page is None else None

@@ -14,13 +14,17 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from android_use.capture_command import parse_trigger, run_capture
 from android_use.cli_parser import main as cli_main
+from android_use.command_handlers import _save_screenshot, command_screenshot
 from android_use.visual_capture import (
+    DEFAULT_JPEG_QUALITY,
     RawScreenshot,
+    encode_png,
     image_dimensions,
     marked_screenshot,
     normalized_to_input,
     parse_duration,
     parse_raw_screenshot,
+    png_bytes_to_jpeg,
     png_dimensions,
     screenshot_to_input,
     write_png,
@@ -191,6 +195,85 @@ class VisualCaptureTest(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertEqual(invoked, ["capture"])
         self.assertIn("renamed to capture", stderr.getvalue())
+
+    def test_screenshot_defaults_to_fullres_jpeg_and_honors_png_and_fallback(self) -> None:
+        raw_png = encode_png(screenshot(120, 240))
+        adb_ok = SimpleNamespace(returncode=0, stdout=raw_png, stderr=b"")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            tmp = Path(temporary)
+            # 1. Default auto-path writes full-res JPEG Q85 readable by image_dimensions & tap mapping
+            with (
+                mock.patch("android_use.command_handlers.run_adb_bytes", return_value=adb_ok),
+                mock.patch("android_use.command_handlers._artifact_directory", return_value=tmp / "auto"),
+            ):
+                args = SimpleNamespace(
+                    serial="SERIAL",
+                    resolved_serial="SERIAL",
+                    out=None,
+                    out_flag=None,
+                    png=False,
+                    quality=DEFAULT_JPEG_QUALITY,
+                    timeout=10.0,
+                    format="text",
+                )
+                stdout = io.StringIO()
+                with mock.patch("sys.stdout", stdout):
+                    rc = command_screenshot(args)
+                self.assertEqual(rc, 0)
+                jpg_path = tmp / "auto" / "screenshot.jpg"
+                self.assertTrue(jpg_path.is_file())
+                self.assertEqual(jpg_path.read_bytes()[:2], b"\xff\xd8")
+                self.assertEqual(image_dimensions(jpg_path), (120, 240))
+                self.assertEqual(
+                    screenshot_to_input(60, 120, image_dimensions(jpg_path), (1200, 2400)),
+                    (600, 1200),
+                )
+
+            # 2. Explicit .png path stays lossless PNG
+            png_path = tmp / "explicit.png"
+            with mock.patch("android_use.command_handlers.run_adb_bytes", return_value=adb_ok):
+                art = _save_screenshot("SERIAL", png_path)
+            self.assertEqual(art["format"], "png")
+            self.assertEqual(png_path.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+            self.assertEqual(image_dimensions(png_path), (120, 240))
+
+            # 3. --png flag with default path writes screenshot.png
+            with (
+                mock.patch("android_use.command_handlers.run_adb_bytes", return_value=adb_ok),
+                mock.patch("android_use.command_handlers._artifact_directory", return_value=tmp / "auto_png"),
+            ):
+                args = SimpleNamespace(
+                    serial="SERIAL",
+                    resolved_serial="SERIAL",
+                    out=None,
+                    out_flag=None,
+                    png=True,
+                    quality=DEFAULT_JPEG_QUALITY,
+                    timeout=10.0,
+                    format="text",
+                )
+                with mock.patch("sys.stdout", io.StringIO()):
+                    rc = command_screenshot(args)
+                self.assertEqual(rc, 0)
+                self.assertTrue((tmp / "auto_png" / "screenshot.png").is_file())
+                self.assertEqual((tmp / "auto_png" / "screenshot.png").read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+
+            # 4. Barebones host without JPEG encoder falls back gracefully to PNG on default path
+            with (
+                mock.patch("android_use.command_handlers.run_adb_bytes", return_value=adb_ok),
+                mock.patch("android_use.command_handlers.png_bytes_to_jpeg", return_value=None),
+            ):
+                art_fb = _save_screenshot("SERIAL", tmp / "fb" / "screenshot.jpg", default_output=True)
+            self.assertEqual(art_fb["format"], "png")
+            self.assertTrue(art_fb["path"].endswith("screenshot.png"))
+            self.assertTrue(Path(art_fb["path"]).read_bytes().startswith(b"\x89PNG\r\n\x1a\n"))
+
+            # 5. Direct helper sanity check
+            jpg_bytes = png_bytes_to_jpeg(raw_png, quality=85)
+            self.assertIsNotNone(jpg_bytes)
+            assert jpg_bytes is not None
+            self.assertEqual(jpg_bytes[:2], b"\xff\xd8")
 
 
 if __name__ == "__main__":

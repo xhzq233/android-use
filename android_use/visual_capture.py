@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import argparse
 import binascii
+import io
 import math
 import re
 import shutil
 import struct
+import subprocess
+import tempfile
 import zlib
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +18,7 @@ from typing import Any, Iterable
 
 _DURATION_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(ms|s|m)?\s*$", re.IGNORECASE)
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+DEFAULT_JPEG_QUALITY = 85
 
 
 @dataclass(frozen=True)
@@ -253,6 +257,64 @@ def write_png(screenshot: RawScreenshot, path: str | Path) -> Path:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_bytes(encode_png(screenshot))
     return out
+
+
+def png_bytes_to_jpeg(
+    png_data: bytes,
+    *,
+    quality: int = DEFAULT_JPEG_QUALITY,
+) -> bytes | None:
+    """Encode PNG bytes to full-resolution JPEG using Pillow or optional host tools.
+
+    Returns None when no JPEG encoder is available so callers can fall back to PNG.
+    """
+    if not 1 <= quality <= 100:
+        raise ValueError(f"JPEG quality must be within [1, 100]: {quality}")
+
+    try:
+        from PIL import Image  # type: ignore[import-not-found]
+    except Exception:
+        Image = None
+
+    if Image is not None:
+        buf = io.BytesIO()
+        with Image.open(io.BytesIO(png_data)) as img:
+            rgb = img.convert("RGB") if img.mode != "RGB" else img
+            rgb.save(buf, format="JPEG", quality=quality, optimize=True)
+        return buf.getvalue()
+
+    sips = shutil.which("sips")
+    if sips:
+        with tempfile.TemporaryDirectory(prefix="android-use-jpg-") as tmp:
+            src = Path(tmp) / "in.png"
+            dst = Path(tmp) / "out.jpg"
+            src.write_bytes(png_data)
+            completed = subprocess.run(
+                [sips, "-s", "format", "jpeg", "-s", "formatOptions", str(quality), str(src), "--out", str(dst)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=15,
+            )
+            if completed.returncode == 0 and dst.is_file():
+                data = dst.read_bytes()
+                if data[:2] == b"\xff\xd8":
+                    return data
+
+    magick = shutil.which("magick") or shutil.which("convert")
+    if magick:
+        completed = subprocess.run(
+            [magick, "png:-", "-quality", str(quality), "jpeg:-"],
+            input=png_data,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=15,
+        )
+        if completed.returncode == 0 and completed.stdout[:2] == b"\xff\xd8":
+            return completed.stdout
+
+    return None
 
 
 def marked_screenshot(

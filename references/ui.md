@@ -90,10 +90,12 @@ android-use tap --text "目标项目" --scroll-if-needed --container horizontal
 ## Screenshot
 
 ```bash
-android-use screenshot /tmp/current.png
+android-use screenshot                   # 默认保存原分辨率 JPEG Q85 (screenshot.jpg)
+android-use screenshot /tmp/current.jpg  # 显式 .jpg/.jpeg 输出原分辨率 JPEG Q85
+android-use screenshot /tmp/current.png  # 显式 .png 或 --png 输出无损 PNG
 ```
 
-截图保存原生 PNG，模型直接查看画面；JSON 输出提供路径、尺寸和截图耗时。
+默认保存原分辨率 JPEG（`--quality 85`，宿主机无 JPEG 编码器时自动回退无损 PNG），显式 `.png` 路径或 `--png` 保持无损 PNG；`--from-screenshot` 同时兼容 JPEG 与 PNG。JSON 输出提供路径、尺寸、格式、字节数和截图耗时。
 
 ## Capture
 

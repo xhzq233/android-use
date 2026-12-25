@@ -40,7 +40,7 @@ from .gestures import (
 )
 from .logcat_commands import action_marker
 from .proxy_device import MITMPROXY_CA_SDCARD_PATH
-from .visual_capture import duration_arg
+from .visual_capture import DEFAULT_JPEG_QUALITY, duration_arg
 
 
 def add_serial(parser: argparse.ArgumentParser) -> None:
@@ -312,12 +312,19 @@ def build_parser() -> argparse.ArgumentParser:
 
     screenshot = sub.add_parser(
         "screenshot",
-        help="save a native PNG screenshot",
+        help="save a full-resolution screenshot (JPEG Q85 by default; .png path or --png for PNG)",
     )
     add_serial(screenshot)
     add_format(screenshot)
     screenshot.add_argument("out", nargs="?")
     screenshot.add_argument("-o", "--out", dest="out_flag")
+    screenshot.add_argument("--png", action="store_true", help="save lossless PNG instead of JPEG")
+    screenshot.add_argument(
+        "--quality",
+        type=int,
+        default=DEFAULT_JPEG_QUALITY,
+        help="JPEG quality 1-100 (default: 85)",
+    )
     screenshot.add_argument("--timeout", type=float, default=10.0)
     screenshot.set_defaults(func=command_screenshot)
 
