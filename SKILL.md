@@ -17,11 +17,10 @@ need Python and ADB, without a host architecture restriction.
 
 ## Observe and act
 
-- Use `dump` (`--filter <kw>` to narrow), then an observed coordinate tap (`@cx,cy` is printed on every node alongside `#id`). If a target is
-  already known, `tap --text`, `tap --id`, or `tap --desc` avoids an extra preliminary dump; scroll-and-tap
-  uses `tap --text ... --scroll-if-needed`. Old bounds expire after UI changes.
-- Use `gesture pinch | pan | rotate | drag` for two-finger canvas transforms and precise single-finger drags (with optional `--start-hold` / `--hold` settle control) over the bundled UiAutomation session.
-- Verify actions with the resulting tree or screenshot. Use `wait` for an
+- Append `--dump` (short `-D`; optional `--filter <kw>` / `-q <kw>` to narrow) to `tap`, `gesture`, or `scroll-to` whenever you need the resulting UI tree—it reuses the persistent UiAutomation session after `--verify-delay` (default `0.5s`, accepts `500ms`/`1s`) and avoids a separate `dump` turn. Use standalone `dump` (`--filter <kw>`) for initial discovery (`@cx,cy` is printed on every node alongside `#id`). If a target is already known, `tap --text`, `tap --id`, or `tap --desc` with `--dump` avoids both a preliminary and a trailing `dump`; scroll-and-tap uses `tap --text ... --scroll-if-needed --dump`. Old bounds expire after UI changes.
+- Omit `--dump` on intermediate steps of a known multi-step chain, before visual-only `screenshot` checks, or when waiting at a loading boundary with `wait`.
+- Use `gesture pinch | pan | rotate | drag` for two-finger canvas transforms and precise single-finger drags (with optional `--start-hold` / `--hold` settle control) over the bundled UiAutomation session; add `--dump` / `--verify-change` when checking UI tree updates.
+- Verify actions with the resulting tree or screenshot (add `--verify-change` only when Activity or UI tree is guaranteed to change). Use `wait` for an
   expected text, Activity or visual state instead of repeated manual dumps.
 - Stock ADB `input text` is ASCII-oriented. Unicode needs an explicitly available
   input method or manual input; do not transliterate it.

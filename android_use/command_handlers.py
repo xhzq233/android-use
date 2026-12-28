@@ -708,12 +708,21 @@ def command_scroll_to(args: argparse.Namespace) -> int:
             )
             print(f"evidence={evidence}", file=sys.stderr)
         return 1
-    payload = {
+    dump_filter = getattr(args, "filter", None)
+    want_dump = bool(getattr(args, "dump", False) or dump_filter)
+    tree_text = (
+        clean_tree_text(page.root, page.package, filter_query=dump_filter)
+        if want_dump
+        else None
+    )
+    payload: dict[str, Any] = {
         "target": target,
         "attempts": attempts,
         "node": node_payload(node),
         "pageElapsedMs": round(page.elapsed_ms, 1),
     }
+    if tree_text is not None:
+        payload["tree"] = tree_text
     if _json_output(args):
         _print_json(payload)
     else:
@@ -721,6 +730,8 @@ def command_scroll_to(args: argparse.Namespace) -> int:
             f"found target={target!r} bounds={format_rect(node_rect(node))} "
             f"attempts={attempts}"
         )
+        if tree_text is not None:
+            print(tree_text, end="")
     return 0
 
 
@@ -873,9 +884,11 @@ def command_tap(args: argparse.Namespace) -> int:
         except Exception as exc:
             print(f"warning: cannot write marked screenshot: {exc}", file=sys.stderr)
 
+    dump_filter = getattr(args, "filter", None)
+    want_dump = bool(getattr(args, "dump", False) or dump_filter)
     changed = None
     after_page = None
-    if args.verify_change or args.dump:
+    if args.verify_change or want_dump:
         if args.verify_delay > 0:
             time.sleep(args.verify_delay)
         try:
@@ -906,7 +919,12 @@ def command_tap(args: argparse.Namespace) -> int:
                     print(f"evidence={evidence}", file=sys.stderr)
                 return 1
 
-    payload = {
+    tree_text = (
+        clean_tree_text(after_page.root, after_page.package, filter_query=dump_filter)
+        if want_dump and after_page is not None
+        else None
+    )
+    payload: dict[str, Any] = {
         "input": [x, y],
         "inputSize": list(input_size),
         "physicalSize": [metrics.physical_width, metrics.physical_height],
@@ -915,6 +933,8 @@ def command_tap(args: argparse.Namespace) -> int:
         "markedScreenshot": mark_path,
         "changed": changed,
     }
+    if tree_text is not None:
+        payload["tree"] = tree_text
     if _json_output(args):
         _print_json(payload)
     else:
@@ -926,8 +946,8 @@ def command_tap(args: argparse.Namespace) -> int:
             print(f"markedScreenshot={mark_path}")
         if changed is not None:
             print(f"changed={str(changed).lower()}")
-        if args.dump and after_page is not None:
-            print(clean_tree_text(after_page.root, after_page.package), end="")
+        if tree_text is not None:
+            print(tree_text, end="")
     return 0
 
 
@@ -1220,9 +1240,11 @@ def command_gesture(args: argparse.Namespace) -> int:
         except ValueError:
             server_elapsed_ms = None
 
+    dump_filter = getattr(args, "filter", None)
+    want_dump = bool(getattr(args, "dump", False) or dump_filter)
     changed = None
     after_page = None
-    if args.verify_change or args.dump:
+    if args.verify_change or want_dump:
         if args.verify_delay > 0:
             time.sleep(args.verify_delay)
         try:
@@ -1253,6 +1275,11 @@ def command_gesture(args: argparse.Namespace) -> int:
                     print(f"evidence={evidence}", file=sys.stderr)
                 return 1
 
+    tree_text = (
+        clean_tree_text(after_page.root, after_page.package, filter_query=dump_filter)
+        if want_dump and after_page is not None
+        else None
+    )
     payload: dict[str, Any] = {
         "schemaVersion": 1,
         "ok": True,
@@ -1273,8 +1300,8 @@ def command_gesture(args: argparse.Namespace) -> int:
         "changed": changed,
         **plan.details,
     }
-    if args.dump and after_page is not None:
-        payload["tree"] = clean_tree_text(after_page.root, after_page.package)
+    if tree_text is not None:
+        payload["tree"] = tree_text
     if _json_output(args):
         _print_json(payload)
     else:
@@ -1287,8 +1314,8 @@ def command_gesture(args: argparse.Namespace) -> int:
         )
         if changed is not None:
             print(f"changed={str(changed).lower()}")
-        if args.dump and after_page is not None:
-            print(clean_tree_text(after_page.root, after_page.package), end="")
+        if tree_text is not None:
+            print(tree_text, end="")
     return 0
 
 

@@ -27,16 +27,18 @@ android-use dump --keep-id-regex '.*:id/(badge|dot)$'
 ## Tap 和坐标
 
 ```bash
-android-use tap 636 2100
+android-use tap --text "导入照片" --dump
+android-use tap 636 2100 -D --verify-delay 1s
+android-use tap --id "iv_close" --dump --filter "相册"
+android-use tap --desc "返回" --dump
+android-use tap --text "目标项目" --scroll-if-needed --container horizontal --dump
+android-use tap --text "导入照片" --verify-change --dump
 android-use tap --normalized 0.5 0.75 --mark /tmp/tap-point.png
 android-use tap --from-screenshot /tmp/current.png 540 1200
-android-use tap --text "导入照片"
-android-use tap --id "iv_close"
-android-use tap --desc "返回"
-android-use tap --text "目标项目" --scroll-if-needed --container horizontal
-android-use tap --text "导入照片" --verify-change
 ```
 
+- **默认推荐动作内联 `--dump`（短参 `-D`）**：点击后需要查看新页面树时直接加 `--dump` / `-D`（默认等待 `--verify-delay 0.5s` 后复用同一持久 UiAutomation 会话输出清洗树，支持 `500ms`/`1s` 及浮点秒；配 `--filter <关键字>` / `-q` 可直接过滤输出并隐含 `--dump`；`--format json` 同样返回 `tree` 字段），避免点完再单独 `sleep` + `android-use dump`。
+- **何时省略 `--dump`**：连续已知多步操作的中间步骤、纯画布/视觉动作后直接 `screenshot`，或随后用 `wait` 等加载边界时。
 - `--normalized` 使用 `[0,1]`；`--from-screenshot` 使用原始图片像素。工具返回最终输入坐标。
 - 截图与当前设备宽高比或方向不一致时拒绝映射。
 - `--text` 匹配 text、content-desc、resource-id 和 class；`--id` 精确或子串（配合 `--contains`）匹配 `resource-id` / 短 id；`--desc` 匹配 `content-desc`；重名用 `--match-index`。
@@ -59,7 +61,7 @@ android-use gesture drag --from-screenshot /tmp/current.png --from 540,1500 --to
 - 坐标支持逻辑像素、`--normalized`（`[0,1]`）和 `--from-screenshot IMAGE`；`pinch` / `rotate` 支持 `--center`、`--text`/`--id`/`--desc`（按节点中心定位）或默认屏幕中心；`drag` 也支持用 `--text`/`--id`/`--desc` 指定起点。
 - `--spread` 与 `--radius` 单位为逻辑像素；`pinch` 强制起止间距 `>= 60px`；`rotate` 按圆弧分步插值并校验完整扫过圆弧不越界。
 - `--hold` 在抬手前静默驻留以抑制惯性（`pinch`/`pan`/`rotate` 默认 `50ms`，`drag` 默认 `100ms`，传 `0ms` 允许惯性）；`--start-hold` 用于按住再拖（如 `500ms` 长按拖拽）。
-- 手势结束后如有缩放/回弹动画，截屏验证前留 `300–500ms` 稳定窗口；需要校验 UI 树变化或立即查看树时可加 `--verify-change` / `--dump`。
+- 手势结束后如有缩放/回弹动画，截屏验证前留 `300–500ms` 稳定窗口；需要校验 UI 树变化或立即查看树时直接加 `--verify-change` / `--dump`（短参 `-D`，可配 `--filter`/`-q` 与 `--verify-delay`）。
 
 ## Wait
 
@@ -79,13 +81,12 @@ android-use wait --screen-stable 500ms --timeout 10s
 ## Scroll
 
 ```bash
-android-use scroll-to --text "目标项目" --container horizontal
-android-use tap --text "目标项目" --scroll-if-needed --container horizontal
+android-use scroll-to --text "目标项目" --container horizontal --dump
+android-use tap --text "目标项目" --scroll-if-needed --container horizontal --dump
 ```
 
 `horizontal/vertical` 由可见滚动容器的宽高启发式判断，不是 App 语义。页面存在多个
-同向列表时，用 clean tree 中的稳定容器 label 或 `--container-index` 固定目标，并在
-动作后重新 dump 或截图验证。
+同向列表时，用 clean tree 中的稳定容器 label 或 `--container-index` 固定目标；`scroll-to` 支持 `--dump`/`-D`（可配 `--filter`/`-q`）直接输出定位后的当前树，需要视觉核对时截图验证。
 
 ## Screenshot
 

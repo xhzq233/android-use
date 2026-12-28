@@ -132,9 +132,28 @@ def build_parser() -> argparse.ArgumentParser:
     tap.add_argument("--attempts", type=int, default=5)
     tap.add_argument("--scroll-duration", type=float, default=0.3)
     tap.add_argument("--mark", metavar="IMAGE")
-    tap.add_argument("--verify-change", action="store_true")
-    tap.add_argument("--verify-delay", type=float, default=0.5)
-    tap.add_argument("--dump", action="store_true")
+    tap.add_argument(
+        "--verify-change",
+        action="store_true",
+        help="fail if Activity and UI tree do not change after tap",
+    )
+    tap.add_argument(
+        "--verify-delay",
+        type=duration_arg,
+        default=0.5,
+        help="wait before post-tap dump/verify (e.g. 500ms, 1.0, 1s; default: 0.5s)",
+    )
+    tap.add_argument(
+        "-D",
+        "--dump",
+        action="store_true",
+        help="print cleaned UI hierarchy after tap (waits --verify-delay)",
+    )
+    tap.add_argument(
+        "-q",
+        "--filter",
+        help="case-insensitive substring filter for post-tap --dump output (implies --dump)",
+    )
     tap.add_argument("--no-evidence", action="store_true")
     tap.set_defaults(func=command_tap)
 
@@ -182,9 +201,28 @@ def build_parser() -> argparse.ArgumentParser:
             help=f"settle hold before lift-off (default: {round(default_hold * 1000)}ms; 0ms allows fling)",
         )
         subparser.add_argument("--steps", type=int, help="number of interpolated move frames")
-        subparser.add_argument("--verify-change", action="store_true")
-        subparser.add_argument("--verify-delay", type=duration_arg, default=0.5)
-        subparser.add_argument("--dump", action="store_true")
+        subparser.add_argument(
+            "--verify-change",
+            action="store_true",
+            help="fail if Activity and UI tree do not change after gesture",
+        )
+        subparser.add_argument(
+            "--verify-delay",
+            type=duration_arg,
+            default=0.5,
+            help="wait before post-gesture dump/verify (e.g. 500ms, 1s; default: 0.5s)",
+        )
+        subparser.add_argument(
+            "-D",
+            "--dump",
+            action="store_true",
+            help="print cleaned UI hierarchy after gesture (waits --verify-delay)",
+        )
+        subparser.add_argument(
+            "-q",
+            "--filter",
+            help="case-insensitive substring filter for post-gesture --dump output (implies --dump)",
+        )
         subparser.add_argument("--no-evidence", action="store_true")
         subparser.set_defaults(func=command_gesture)
 
@@ -301,7 +339,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     scroll.add_argument("--attempts", type=int, default=5)
     scroll.add_argument("--duration", type=float, default=0.3)
-    scroll.add_argument("--verify-delay", type=float, default=0.5)
+    scroll.add_argument(
+        "--verify-delay",
+        type=duration_arg,
+        default=0.5,
+        help="wait after each scroll swipe before re-dumping (default: 0.5s)",
+    )
+    scroll.add_argument(
+        "-D",
+        "--dump",
+        action="store_true",
+        help="print cleaned UI hierarchy after target is found",
+    )
+    scroll.add_argument(
+        "-q",
+        "--filter",
+        help="case-insensitive substring filter for --dump output (implies --dump)",
+    )
     scroll.add_argument(
         "--stop-on-no-progress",
         action=argparse.BooleanOptionalAction,
